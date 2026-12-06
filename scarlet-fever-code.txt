@@ -1,0 +1,75 @@
+Statistical analyses were implemented in R 3.6.3. The key packages included `dlnm` (v2.3.9), `mvmeta` (v1.0.3), and `epiR` (v1.0.4).
+
+#DLNM and mvmeta  
+#Taking the association between DTR and scarlet fever as an example
+
+library(dlnm); library(splines); library(mvmeta)
+m <- length(data)  #data: a list of 16 data frames with daily time-series (2013–2024) for 16 cities
+ranges <- t(sapply(data, function(x) range(x$DTR,na.rm=T))) 
+lag <- c(0,7) 
+bound <- colMeans(ranges)
+argvar <- list(type="ns",df=3,cen=9.54)  #9.54: median value of DTR
+
+arglag <- list(type="ns",df=3)
+yall <- matrix(NA,length(data),3,dimnames=list(names(data),paste("b",seq(3),sep="")))
+Sall <- vector("list",length(data))
+for(i in seq(data)) {
+  sub <- data[[i]]
+  suppressWarnings({
+    cb <- crossbasis(sub$DTR,lag=lag,argvar=argvar,arglag=arglag,cen = 9.54)
+  })
+  model <- glm(disease ~ cb+ns(tem,3)+ns(hum,3)+ns(rain,3)+factor(holiday)+ns(time,7*12),family=quasipoisson(),sub,na.action = na.exclude)
+  reslag1<-Lag(residuals(model,type="deviance"),1)
+  mfirst <- glm(disease ~ cb+ns(tem,3)+ns(hum,3)+ns(rain,3)+factor(holiday)+ns(time,7*12)+reslag1,family=quasipoisson(),sub,na.action = na.exclude)
+  suppressWarnings({
+    crall <- crossreduce(cb,mfirst,cen = 9.54)
+    })
+   yall[i,] <- coef(crall)
+  Sall[[i]] <- vcov(crall)
+   }
+
+method <- "ml"
+mvall <- mvmeta(yall,Sall,method=method)
+xvar <- seq(bound[1],bound[2],by=0.01)
+bvar <- do.call("onebasis",c(list(x=xvar),attr(cb,"argvar")))
+cpall <- crosspred(bvar,coef=coef(mvall),vcov=vcov(mvall),
+                   model.link="log",by=0.01,from=bound[1],to=bound[2],cen=9.54)
+
+plot(cpall,type="n",ylab="RR",xlab="DTR")
+for(i in c(1:16)) {
+  suppressWarnings(
+    lines(crosspred(bvar,coef=yall[i,],vcov=Sall[[i]],model.link="log",cen=9.54),
+          col=grey(0.85),lty=5)
+  )
+}
+abline(h=1)
+lines(cpall,col=2,lwd=2)
+legend (x=0,y=1.6,c("Pooled (with 95%CI)","Region-specific"),
+        lwd=1.5,col=c(2,grey(0.7)),bty="n",inset=c(-0.2,0),cex=0.8,seg.len = 0.5,x.intersp = 0.5)
+
+
+#interactive effect
+# Taking the interaction between DTR and O3 as an example
+
+library(splines);library(epiR)
+data1<-do.call(rbind,data)
+data1$d <- rep(NA, times = nrow(data1))
+data1$d[data1$DTR<(quantile(data1$DTR,0.5)) & data1$o3 < (quantile(data1$o3,0.5))] <- 1   
+data1$d[data1$DTR >(quantile(data1$DTR,0.5))& data1$o3 < (quantile(data1$o3,0.5))] <- 2
+data1$d[data1$DTR <(quantile(data1$DTR,0.5))  & data1$o3 >(quantile(data1$o3,0.5))] <- 3
+data1$d[data1$DTR >(quantile(data1$DTR,0.5)) & data1$o3 >(quantile(data1$o3,0.5))] <- 4
+data1$dDTR[data1$DTR <(quantile(data1$DTR,0.5))] <- 0
+data1$dDTR[data1$DTR >(quantile(data1$DTR,0.5))] <- 1
+data1$do3[data1$o3 <(quantile(data1$o3,0.5))] <- 0
+data1$do3[data1$o3 >(quantile(data1$o3,0.5))] <- 1
+model.DTRo3 <- glm(disease ~ factor(d) +ns(hum,3)+ns(rain,3)+ns(time,7*12)+factor(holiday),
+                    family=quasipoisson(), data1)
+model.DTRo32 <- glm(disease ~ dDTR+do3+dDTR:do3 +ns(hum,3)+ns(rain,3)+ns(time,7*12)+factor(holiday),
+                    family=quasipoisson(), data1)
+
+RERI<-epi.interaction(model = model.DTRo3, coeff = c(2,3,4),type = "RERI",conf.level = 0.95) 
+AP<-epi.interaction(model = model.DTRo3, coeff = c(2,3,4), type = "APAB", conf.level = 0.95) 
+IRR<-t(data.frame(cbind(exp(model.DTRo32[["coefficients"]][["dDTR:do3"]]),rbind(exp(confint(model.DTRo32,"dDTR:do3")),exp(confint(model.DTRo32,"dDTR:do3"))))[1,]))
+
+
+
